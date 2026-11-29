@@ -2,7 +2,7 @@
 package com.feat.dto;
 
 import java.util.List;
-
+import com.feat.dto.ClassDependencyResult;
 public record CodeAnalysisResponse(
 
     Long projectId,
@@ -18,8 +18,9 @@ public record CodeAnalysisResponse(
 
     List<JavaFileResult> files,
     List<String> failedFilePaths,
-
-    List<ApiEndpointResult> apiEndpoints
+    List<ApiEndpointResult> apiEndpoints,
+    List<ClassDependencyResult> classDependencies
+    
 
 ) {
 

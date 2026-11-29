@@ -1,4 +1,3 @@
-
 package com.feat.service;
 
 import java.io.IOException;
@@ -18,17 +17,14 @@ import com.github.javaparser.StaticJavaParser;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
+import com.github.javaparser.ast.expr.AnnotationExpr;
+import com.github.javaparser.ast.expr.MemberValuePair;
 
+import com.feat.dto.ApiEndpointResult;
+import com.feat.dto.ClassDependencyResult;
 import com.feat.dto.CodeAnalysisResponse;
 import com.feat.entity.Project;
 import com.feat.repository.ProjectRepository;
-
-import com.feat.dto.ApiEndpointResult;
-import com.github.javaparser.ast.expr.AnnotationExpr;
-import com.github.javaparser.ast.expr.MemberValuePair;
-import com.github.javaparser.ast.expr.StringLiteralExpr;
-import com.github.javaparser.ast.expr.ArrayInitializerExpr;
-
 
 @Service
 public class JavaCodeAnalysisService {
@@ -37,58 +33,69 @@ public class JavaCodeAnalysisService {
 
     public JavaCodeAnalysisService(
             ProjectRepository projectRepository) {
+
         this.projectRepository = projectRepository;
     }
 
     public CodeAnalysisResponse analyzeProject(Long projectId) {
-    	
-    	List<ApiEndpointResult> apiEndpoints = new ArrayList<>();
-    	
+
+        // Lists to store extracted information
+        List<ApiEndpointResult> apiEndpoints =
+                new ArrayList<>();
+
+        List<ClassDependencyResult> classDependencies =
+                new ArrayList<>();
+
         // 1. Find project in database
         Project project = projectRepository.findById(projectId)
-            .orElseThrow(() -> new ResponseStatusException(
-                HttpStatus.NOT_FOUND, "Project not found"));
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Project not found"));
 
-        // 2. Get imported repository path
+        // 2. Check repository import status
         if (!"IMPORTED".equals(project.getStatus())
                 || project.getLocalPath() == null
                 || project.getLocalPath().isBlank()) {
 
             throw new ResponseStatusException(
-                HttpStatus.BAD_REQUEST,
-                "Please import the repository first");
+                    HttpStatus.BAD_REQUEST,
+                    "Please import the repository first");
         }
 
+        // 3. Get repository folder path
         Path repositoryPath = Paths.get(
-            project.getLocalPath()
-        ).toAbsolutePath().normalize();
+                project.getLocalPath())
+                .toAbsolutePath()
+                .normalize();
 
         if (!Files.isDirectory(repositoryPath)) {
+
             throw new ResponseStatusException(
-                HttpStatus.NOT_FOUND,
-                "Imported repository folder not found");
+                    HttpStatus.NOT_FOUND,
+                    "Imported repository folder not found");
         }
 
-        // 3. Prepare analysis result lists
+        // 4. Prepare analysis result lists
         List<CodeAnalysisResponse.JavaFileResult> fileResults =
-            new ArrayList<>();
+                new ArrayList<>();
 
-        List<String> failedFiles = new ArrayList<>();
+        List<String> failedFiles =
+                new ArrayList<>();
 
         int totalFiles = 0;
         int totalClasses = 0;
         int totalInterfaces = 0;
         int totalMethods = 0;
 
-        // 4. Find and analyse Java files
+        // 5. Find and analyse Java files
         try (Stream<Path> paths = Files.walk(repositoryPath)) {
 
             List<Path> javaFiles = paths
-                .filter(Files::isRegularFile)
-                .filter(path -> path.toString().endsWith(".java"))
-                .filter(path -> !isExcluded(
-                    repositoryPath.relativize(path)))
-                .toList();
+                    .filter(Files::isRegularFile)
+                    .filter(path -> path.toString().endsWith(".java"))
+                    .filter(path -> !isExcluded(
+                            repositoryPath.relativize(path)))
+                    .toList();
 
             totalFiles = javaFiles.size();
 
@@ -98,137 +105,240 @@ public class JavaCodeAnalysisService {
 
                     // Parse Java source code
                     CompilationUnit cu =
-                        StaticJavaParser.parse(javaFile);
+                            StaticJavaParser.parse(javaFile);
 
-                    String packageName = cu.getPackageDeclaration()
-                        .map(p -> p.getNameAsString())
-                        .orElse("");
+                    // Extract package name
+                    String packageName =
+                            cu.getPackageDeclaration()
+                                    .map(p -> p.getNameAsString())
+                                    .orElse("");
 
                     // Extract imports
                     List<String> imports = cu.getImports()
-                        .stream()
-                        .map(i -> i.getNameAsString()
-                            + (i.isAsterisk() ? ".*" : ""))
-                        .toList();
+                            .stream()
+                            .map(i -> i.getNameAsString()
+                                    + (i.isAsterisk() ? ".*" : ""))
+                            .toList();
 
                     List<CodeAnalysisResponse.TypeResult> types =
-                        new ArrayList<>();
+                            new ArrayList<>();
 
-                    // Extract classes and interfaces
+                    // 6. Extract classes and interfaces
                     for (ClassOrInterfaceDeclaration declaration :
                             cu.findAll(
-                                ClassOrInterfaceDeclaration.class)) {
+                                    ClassOrInterfaceDeclaration.class)) {
 
+                        // Extract class annotations
                         List<String> annotations =
-                            declaration.getAnnotations()
-                                .stream()
-                                .map(a -> a.getNameAsString())
-                                .toList();
+                                declaration.getAnnotations()
+                                        .stream()
+                                        .map(a -> a.getNameAsString())
+                                        .toList();
 
                         String type = declaration.isInterface()
-                            ? "INTERFACE" : "CLASS";
+                                ? "INTERFACE"
+                                : "CLASS";
 
+                        // Update class/interface counters
                         if (declaration.isInterface()) {
                             totalInterfaces++;
                         } else {
                             totalClasses++;
                         }
-                     // Extract class-level API path
-                        String classPath = getAnnotationPath(
-                            declaration.getAnnotations(),
-                            "RequestMapping"
-                        );
 
-                        List<CodeAnalysisResponse.MethodResult>
-                            methods = new ArrayList<>();
+                        // Current class name
+                        String className =
+                                declaration.getNameAsString();
 
-                        // Extract methods
-                        for (MethodDeclaration method :
-                                declaration.getMethods()) {
+                        // Current source file
+                        String sourceFile =
+                                repositoryPath.relativize(javaFile)
+                                        .toString();
 
-                            List<String> methodAnnotations =
-                                method.getAnnotations()
-                                    .stream()
-                                    .map(a -> a.getNameAsString())
-                                    .toList();
+                        // =====================================
+                        // 7. Extract field dependencies
+                        // =====================================
 
-                            methods.add(
-                                new CodeAnalysisResponse.MethodResult(
-                                    method.getNameAsString(),
-                                    method.getTypeAsString(),
-                                    method.getParameters().size(),
-                                    methodAnnotations
-                                )
-                            );
+                        for (var field :
+                                declaration.getFields()) {
 
-                            totalMethods++;
-                         // Extract REST API endpoint
-                            for (AnnotationExpr annotation : method.getAnnotations()) {
+                            for (var variable :
+                                    field.getVariables()) {
 
-                                String annotationName = annotation.getNameAsString();
+                                String targetType =
+                                        variable.getTypeAsString();
 
-                                String httpMethod = switch (annotationName) {
-                                    case "GetMapping" -> "GET";
-                                    case "PostMapping" -> "POST";
-                                    case "PutMapping" -> "PUT";
-                                    case "DeleteMapping" -> "DELETE";
-                                    case "PatchMapping" -> "PATCH";
-                                    default -> null;
-                                };
+                                if (shouldRecordDependency(
+                                        targetType)) {
 
-                                if (httpMethod != null) {
-
-                                    String methodPath = getAnnotationPath(
-                                        List.of(annotation),
-                                        annotationName
-                                    );
-
-                                    String endpoint = combinePaths(classPath, methodPath);
-
-                                    apiEndpoints.add(
-                                        new ApiEndpointResult(
-                                            declaration.getNameAsString(),
-                                            method.getNameAsString(),
-                                            httpMethod,
-                                            endpoint
-                                        )
+                                    classDependencies.add(
+                                            new ClassDependencyResult(
+                                                    className,
+                                                    targetType,
+                                                    "FIELD",
+                                                    sourceFile
+                                            )
                                     );
                                 }
                             }
                         }
-                     // Extract REST API endpoint
 
-                     
+                        // =====================================
+                        // 8. Extract constructor dependencies
+                        // =====================================
 
+                        for (var constructor :
+                                declaration.getConstructors()) {
+
+                            for (var parameter :
+                                    constructor.getParameters()) {
+
+                                String targetType =
+                                        parameter.getTypeAsString();
+
+                                if (shouldRecordDependency(
+                                        targetType)) {
+
+                                    classDependencies.add(
+                                            new ClassDependencyResult(
+                                                    className,
+                                                    targetType,
+                                                    "CONSTRUCTOR_PARAMETER",
+                                                    sourceFile
+                                            )
+                                    );
+                                }
+                            }
+                        }
+
+                        // =====================================
+                        // 9. Extract class-level API path
+                        // =====================================
+
+                        String classPath =
+                                getAnnotationPath(
+                                        declaration.getAnnotations(),
+                                        "RequestMapping"
+                                );
+
+                        // List to store methods
+                        List<CodeAnalysisResponse.MethodResult>
+                                methods = new ArrayList<>();
+
+                        // =====================================
+                        // 10. Extract methods
+                        // =====================================
+
+                        for (MethodDeclaration method :
+                                declaration.getMethods()) {
+
+                            // Extract method annotations
+                            List<String> methodAnnotations =
+                                    method.getAnnotations()
+                                            .stream()
+                                            .map(a -> a.getNameAsString())
+                                            .toList();
+
+                            // Store method information
+                            methods.add(
+                                    new CodeAnalysisResponse.MethodResult(
+                                            method.getNameAsString(),
+                                            method.getTypeAsString(),
+                                            method.getParameters().size(),
+                                            methodAnnotations
+                                    )
+                            );
+
+                            totalMethods++;
+
+                            // =================================
+                            // 11. Extract REST API endpoints
+                            // =================================
+
+                            for (AnnotationExpr annotation :
+                                    method.getAnnotations()) {
+
+                                String annotationName =
+                                        annotation.getNameAsString();
+
+                                String httpMethod =
+                                        switch (annotationName) {
+                                            case "GetMapping" ->
+                                                    "GET";
+                                            case "PostMapping" ->
+                                                    "POST";
+                                            case "PutMapping" ->
+                                                    "PUT";
+                                            case "DeleteMapping" ->
+                                                    "DELETE";
+                                            case "PatchMapping" ->
+                                                    "PATCH";
+                                            default -> null;
+                                        };
+
+                                if (httpMethod != null) {
+
+                                    String methodPath =
+                                            getAnnotationPath(
+                                                    List.of(annotation),
+                                                    annotationName
+                                            );
+
+                                    String endpoint =
+                                            combinePaths(
+                                                    classPath,
+                                                    methodPath
+                                            );
+
+                                    apiEndpoints.add(
+                                            new ApiEndpointResult(
+                                                    className,
+                                                    method.getNameAsString(),
+                                                    httpMethod,
+                                                    endpoint
+                                            )
+                                    );
+                                }
+                            }
+                        }
+
+                        // =====================================
+                        // 12. Store class information
+                        // =====================================
 
                         types.add(
-                            new CodeAnalysisResponse.TypeResult(
-                                declaration.getNameAsString(),
-                                type,
-                                annotations,
-                                methods
-                            )
+                                new CodeAnalysisResponse.TypeResult(
+                                        className,
+                                        type,
+                                        annotations,
+                                        methods
+                                )
                         );
                     }
 
-                    // Save extracted file information
-                    String relativePath = repositoryPath
-                        .relativize(javaFile)
-                        .toString();
+                    // =========================================
+                    // 13. Store file information
+                    // =========================================
+
+                    String relativePath =
+                            repositoryPath.relativize(javaFile)
+                                    .toString();
 
                     fileResults.add(
-                        new CodeAnalysisResponse.JavaFileResult(
-                            relativePath,
-                            packageName,
-                            imports,
-                            types
-                        )
+                            new CodeAnalysisResponse.JavaFileResult(
+                                    relativePath,
+                                    packageName,
+                                    imports,
+                                    types
+                            )
                     );
 
                 } catch (IOException | ParseProblemException e) {
 
+                    // Record files that could not be parsed
                     failedFiles.add(
-                        repositoryPath.relativize(javaFile).toString()
+                            repositoryPath.relativize(javaFile)
+                                    .toString()
                     );
                 }
             }
@@ -236,103 +346,137 @@ public class JavaCodeAnalysisService {
         } catch (IOException e) {
 
             throw new ResponseStatusException(
-                HttpStatus.INTERNAL_SERVER_ERROR,
-                "Unable to scan repository files",
-                e
+                    HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Unable to scan repository files",
+                    e
             );
         }
 
-        // 5. Return complete analysis report
+        // =============================================
+        // 14. Return complete analysis report
+        // =============================================
+
         return new CodeAnalysisResponse(
-        	    project.getId(),
-        	    project.getProjectName(),
-        	    totalFiles,
-        	    totalClasses,
-        	    totalInterfaces,
-        	    totalMethods,
-        	    fileResults.size(),
-        	    failedFiles.size(),
-        	    fileResults,
-        	    failedFiles,
-        	    apiEndpoints
-        	);
+                project.getId(),
+                project.getProjectName(),
+                totalFiles,
+                totalClasses,
+                totalInterfaces,
+                totalMethods,
+                fileResults.size(),
+                failedFiles.size(),
+                fileResults,
+                failedFiles,
+                apiEndpoints,
+                classDependencies
+        );
     }
 
-private String getAnnotationPath(
-        List<AnnotationExpr> annotations,
-        String annotationName) {
+    // =============================================
+    // Extract annotation path
+    // =============================================
 
-    for (AnnotationExpr annotation : annotations) {
+    private String getAnnotationPath(
+            List<AnnotationExpr> annotations,
+            String annotationName) {
 
-        if (!annotation.getNameAsString()
-                .equals(annotationName)) {
-            continue;
-        }
+        for (AnnotationExpr annotation : annotations) {
 
-        if (annotation.isSingleMemberAnnotationExpr()) {
-            return getStringValue(
-                annotation.asSingleMemberAnnotationExpr()
-                    .getMemberValue()
-            );
-        }
+            if (!annotation.getNameAsString()
+                    .equals(annotationName)) {
 
-        if (annotation.isNormalAnnotationExpr()) {
+                continue;
+            }
 
-            for (MemberValuePair pair :
-                    annotation.asNormalAnnotationExpr()
-                        .getPairs()) {
+            // Example: @RequestMapping("/orders")
+            if (annotation.isSingleMemberAnnotationExpr()) {
 
-                if (pair.getNameAsString().equals("value")
-                        || pair.getNameAsString().equals("path")) {
+                return getStringValue(
+                        annotation.asSingleMemberAnnotationExpr()
+                                .getMemberValue()
+                );
+            }
 
-                    return getStringValue(pair.getValue());
+            // Example: @RequestMapping(value="/orders")
+            // Example: @GetMapping(path="/orders")
+            if (annotation.isNormalAnnotationExpr()) {
+
+                for (MemberValuePair pair :
+                        annotation.asNormalAnnotationExpr()
+                                .getPairs()) {
+
+                    if (pair.getNameAsString().equals("value")
+                            || pair.getNameAsString().equals("path")) {
+
+                        return getStringValue(pair.getValue());
+                    }
                 }
             }
         }
+
+        return "";
     }
 
-    return "";
-}
+    // =============================================
+    // Extract string value from annotation
+    // =============================================
 
-private String getStringValue(
-        com.github.javaparser.ast.expr.Expression expression) {
+    private String getStringValue(
+            com.github.javaparser.ast.expr.Expression expression) {
 
-    if (expression.isStringLiteralExpr()) {
-        return expression.asStringLiteralExpr()
-            .asString();
+        // Single string
+        if (expression.isStringLiteralExpr()) {
+
+            return expression.asStringLiteralExpr()
+                    .asString();
+        }
+
+        // Array of strings
+        if (expression.isArrayInitializerExpr()) {
+
+            return expression.asArrayInitializerExpr()
+                    .getValues()
+                    .stream()
+                    .filter(v -> v.isStringLiteralExpr())
+                    .map(v -> v.asStringLiteralExpr().asString())
+                    .findFirst()
+                    .orElse("");
+        }
+
+        return "";
     }
 
-    if (expression.isArrayInitializerExpr()) {
+    // =============================================
+    // Combine class path and method path
+    // =============================================
 
-        return expression.asArrayInitializerExpr()
-            .getValues()
-            .stream()
-            .filter(v -> v.isStringLiteralExpr())
-            .map(v -> v.asStringLiteralExpr().asString())
-            .findFirst()
-            .orElse("");
+    private String combinePaths(
+            String classPath,
+            String methodPath) {
+
+        String first =
+                classPath == null ? "" : classPath;
+
+        String second =
+                methodPath == null ? "" : methodPath;
+
+        String result =
+                (first + "/" + second)
+                        .replaceAll("/+", "/");
+
+        if (result.isEmpty()) {
+            return "/";
+        }
+
+        return result.startsWith("/")
+                ? result
+                : "/" + result;
     }
 
-    return "";
-}
+    // =============================================
+    // Ignore unnecessary directories
+    // =============================================
 
-private String combinePaths(String classPath, String methodPath) {
-
-    String first = classPath == null ? "" : classPath;
-    String second = methodPath == null ? "" : methodPath;
-
-    String result = (first + "/" + second)
-        .replaceAll("/+", "/");
-
-    if (result.isEmpty()) {
-        return "/";
-    }
-
-    return result.startsWith("/") ? result : "/" + result;
-}
-
-
-    // Ignore generated and unnecessary directories
     private boolean isExcluded(Path relativePath) {
 
         for (Path part : relativePath) {
@@ -349,5 +493,28 @@ private String combinePaths(String classPath, String methodPath) {
         }
 
         return false;
+    }
+
+    // =============================================
+    // Filter primitive and common Java types
+    // =============================================
+
+    private boolean shouldRecordDependency(String type) {
+
+        return !type.equals("String")
+                && !type.equals("int")
+                && !type.equals("long")
+                && !type.equals("double")
+                && !type.equals("float")
+                && !type.equals("boolean")
+                && !type.equals("byte")
+                && !type.equals("short")
+                && !type.equals("char")
+                && !type.equals("Integer")
+                && !type.equals("Long")
+                && !type.equals("Double")
+                && !type.equals("Float")
+                && !type.equals("Boolean")
+                && !type.equals("Character");
     }
 }
