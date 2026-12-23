@@ -1,3 +1,4 @@
+
 package com.feat.service;
 
 import java.io.IOException;
@@ -24,28 +25,34 @@ import com.feat.dto.ApiEndpointResult;
 import com.feat.dto.ClassDependencyResult;
 import com.feat.dto.CodeAnalysisResponse;
 import com.feat.entity.Project;
+import com.feat.entity.ArchitectureClassNode;
 import com.feat.repository.ProjectRepository;
-
+import com.feat.repository.ArchitectureClassRepository;
+import java.util.HashMap;
+import java.util.Map;
 @Service
 public class JavaCodeAnalysisService {
 
     private final ProjectRepository projectRepository;
+    private final ArchitectureClassRepository architectureClassRepository;
 
     public JavaCodeAnalysisService(
-            ProjectRepository projectRepository) {
+            ProjectRepository projectRepository,
+            ArchitectureClassRepository architectureClassRepository) {
 
         this.projectRepository = projectRepository;
+        this.architectureClassRepository = architectureClassRepository;
     }
 
     public CodeAnalysisResponse analyzeProject(Long projectId) {
 
         // Lists to store extracted information
-        List<ApiEndpointResult> apiEndpoints =
-                new ArrayList<>();
+        List<ApiEndpointResult> apiEndpoints = new ArrayList<>();
+        List<ClassDependencyResult> classDependencies = new ArrayList<>();
 
-        List<ClassDependencyResult> classDependencies =
-                new ArrayList<>();
-
+        // List to store architecture nodes for Neo4j
+        List<ArchitectureClassNode> architectureNodes = new ArrayList<>();
+        List<DependencyLink> dependencyLinks = new ArrayList<>();
         // 1. Find project in database
         Project project = projectRepository.findById(projectId)
                 .orElseThrow(() -> new ResponseStatusException(
@@ -63,8 +70,7 @@ public class JavaCodeAnalysisService {
         }
 
         // 3. Get repository folder path
-        Path repositoryPath = Paths.get(
-                project.getLocalPath())
+        Path repositoryPath = Paths.get(project.getLocalPath())
                 .toAbsolutePath()
                 .normalize();
 
@@ -79,8 +85,7 @@ public class JavaCodeAnalysisService {
         List<CodeAnalysisResponse.JavaFileResult> fileResults =
                 new ArrayList<>();
 
-        List<String> failedFiles =
-                new ArrayList<>();
+        List<String> failedFiles = new ArrayList<>();
 
         int totalFiles = 0;
         int totalClasses = 0;
@@ -125,8 +130,7 @@ public class JavaCodeAnalysisService {
 
                     // 6. Extract classes and interfaces
                     for (ClassOrInterfaceDeclaration declaration :
-                            cu.findAll(
-                                    ClassOrInterfaceDeclaration.class)) {
+                            cu.findAll(ClassOrInterfaceDeclaration.class)) {
 
                         // Extract class annotations
                         List<String> annotations =
@@ -155,21 +159,15 @@ public class JavaCodeAnalysisService {
                                 repositoryPath.relativize(javaFile)
                                         .toString();
 
-                        // =====================================
                         // 7. Extract field dependencies
-                        // =====================================
+                        for (var field : declaration.getFields()) {
 
-                        for (var field :
-                                declaration.getFields()) {
-
-                            for (var variable :
-                                    field.getVariables()) {
+                            for (var variable : field.getVariables()) {
 
                                 String targetType =
                                         variable.getTypeAsString();
 
-                                if (shouldRecordDependency(
-                                        targetType)) {
+                                if (shouldRecordDependency(targetType)) {
 
                                     classDependencies.add(
                                             new ClassDependencyResult(
@@ -179,14 +177,17 @@ public class JavaCodeAnalysisService {
                                                     sourceFile
                                             )
                                     );
+                                    dependencyLinks.add(
+                                            new DependencyLink(
+                                                    projectId + ":" + sourceFile + ":" + className,
+                                                    targetType
+                                            )
+                                    );
                                 }
                             }
                         }
 
-                        // =====================================
                         // 8. Extract constructor dependencies
-                        // =====================================
-
                         for (var constructor :
                                 declaration.getConstructors()) {
 
@@ -196,8 +197,7 @@ public class JavaCodeAnalysisService {
                                 String targetType =
                                         parameter.getTypeAsString();
 
-                                if (shouldRecordDependency(
-                                        targetType)) {
+                                if (shouldRecordDependency(targetType)) {
 
                                     classDependencies.add(
                                             new ClassDependencyResult(
@@ -207,14 +207,17 @@ public class JavaCodeAnalysisService {
                                                     sourceFile
                                             )
                                     );
+                                    dependencyLinks.add(
+                                            new DependencyLink(
+                                                    projectId + ":" + sourceFile + ":" + className,
+                                                    targetType
+                                            )
+                                    );
                                 }
                             }
                         }
 
-                        // =====================================
                         // 9. Extract class-level API path
-                        // =====================================
-
                         String classPath =
                                 getAnnotationPath(
                                         declaration.getAnnotations(),
@@ -222,13 +225,10 @@ public class JavaCodeAnalysisService {
                                 );
 
                         // List to store methods
-                        List<CodeAnalysisResponse.MethodResult>
-                                methods = new ArrayList<>();
+                        List<CodeAnalysisResponse.MethodResult> methods =
+                                new ArrayList<>();
 
-                        // =====================================
                         // 10. Extract methods
-                        // =====================================
-
                         for (MethodDeclaration method :
                                 declaration.getMethods()) {
 
@@ -251,10 +251,7 @@ public class JavaCodeAnalysisService {
 
                             totalMethods++;
 
-                            // =================================
                             // 11. Extract REST API endpoints
-                            // =================================
-
                             for (AnnotationExpr annotation :
                                     method.getAnnotations()) {
 
@@ -263,16 +260,11 @@ public class JavaCodeAnalysisService {
 
                                 String httpMethod =
                                         switch (annotationName) {
-                                            case "GetMapping" ->
-                                                    "GET";
-                                            case "PostMapping" ->
-                                                    "POST";
-                                            case "PutMapping" ->
-                                                    "PUT";
-                                            case "DeleteMapping" ->
-                                                    "DELETE";
-                                            case "PatchMapping" ->
-                                                    "PATCH";
+                                            case "GetMapping" -> "GET";
+                                            case "PostMapping" -> "POST";
+                                            case "PutMapping" -> "PUT";
+                                            case "DeleteMapping" -> "DELETE";
+                                            case "PatchMapping" -> "PATCH";
                                             default -> null;
                                         };
 
@@ -302,10 +294,7 @@ public class JavaCodeAnalysisService {
                             }
                         }
 
-                        // =====================================
-                        // 12. Store class information
-                        // =====================================
-
+                        // 12. Store class information in analysis result
                         types.add(
                                 new CodeAnalysisResponse.TypeResult(
                                         className,
@@ -314,12 +303,26 @@ public class JavaCodeAnalysisService {
                                         methods
                                 )
                         );
+
+                        // 13. Prepare Neo4j architecture node
+                        String nodeId = projectId
+                                + ":" + sourceFile
+                                + ":" + className;
+
+                        ArchitectureClassNode architectureNode =
+                                new ArchitectureClassNode(
+                                        nodeId,
+                                        projectId,
+                                        className,
+                                        packageName,
+                                        type,
+                                        sourceFile
+                                );
+
+                        architectureNodes.add(architectureNode);
                     }
 
-                    // =========================================
-                    // 13. Store file information
-                    // =========================================
-
+                    // 14. Store file information
                     String relativePath =
                             repositoryPath.relativize(javaFile)
                                     .toString();
@@ -352,10 +355,54 @@ public class JavaCodeAnalysisService {
             );
         }
 
-        // =============================================
-        // 14. Return complete analysis report
-        // =============================================
+        // 15. Automatically save extracted classes and interfaces in Neo4j
+        if (!architectureNodes.isEmpty()) {
 
+            // First save all class nodes
+            architectureClassRepository.saveAll(architectureNodes);
+
+            // Build a lookup of class names and their Neo4j nodes
+            Map<String, List<ArchitectureClassNode>> nodesByName =
+                    new HashMap<>();
+
+            for (ArchitectureClassNode node : architectureNodes) {
+
+                nodesByName.computeIfAbsent(
+                        node.getClassName(),
+                        key -> new ArrayList<>()
+                ).add(node);
+            }
+
+            // Create relationships using extracted dependencies
+            for (DependencyLink link : dependencyLinks) {
+
+                List<String> targetNames =
+                        extractCandidateClassNames(link.targetType());
+
+                for (String targetName : targetNames) {
+
+                    List<ArchitectureClassNode> targets =
+                            nodesByName.get(targetName);
+
+                    if (targets == null) {
+                        continue;
+                    }
+
+                    for (ArchitectureClassNode target : targets) {
+
+                        if (!link.sourceId().equals(target.getId())) {
+
+                            architectureClassRepository.createDependency(
+                                    link.sourceId(),
+                                    target.getId()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 16. Return complete analysis report
         return new CodeAnalysisResponse(
                 project.getId(),
                 project.getProjectName(),
@@ -372,10 +419,7 @@ public class JavaCodeAnalysisService {
         );
     }
 
-    // =============================================
     // Extract annotation path
-    // =============================================
-
     private String getAnnotationPath(
             List<AnnotationExpr> annotations,
             String annotationName) {
@@ -417,18 +461,14 @@ public class JavaCodeAnalysisService {
         return "";
     }
 
-    // =============================================
     // Extract string value from annotation
-    // =============================================
-
     private String getStringValue(
             com.github.javaparser.ast.expr.Expression expression) {
 
         // Single string
         if (expression.isStringLiteralExpr()) {
 
-            return expression.asStringLiteralExpr()
-                    .asString();
+            return expression.asStringLiteralExpr().asString();
         }
 
         // Array of strings
@@ -446,23 +486,16 @@ public class JavaCodeAnalysisService {
         return "";
     }
 
-    // =============================================
     // Combine class path and method path
-    // =============================================
-
     private String combinePaths(
             String classPath,
             String methodPath) {
 
-        String first =
-                classPath == null ? "" : classPath;
+        String first = classPath == null ? "" : classPath;
+        String second = methodPath == null ? "" : methodPath;
 
-        String second =
-                methodPath == null ? "" : methodPath;
-
-        String result =
-                (first + "/" + second)
-                        .replaceAll("/+", "/");
+        String result = (first + "/" + second)
+                .replaceAll("/+", "/");
 
         if (result.isEmpty()) {
             return "/";
@@ -473,10 +506,7 @@ public class JavaCodeAnalysisService {
                 : "/" + result;
     }
 
-    // =============================================
     // Ignore unnecessary directories
-    // =============================================
-
     private boolean isExcluded(Path relativePath) {
 
         for (Path part : relativePath) {
@@ -495,10 +525,7 @@ public class JavaCodeAnalysisService {
         return false;
     }
 
-    // =============================================
     // Filter primitive and common Java types
-    // =============================================
-
     private boolean shouldRecordDependency(String type) {
 
         return !type.equals("String")
@@ -516,5 +543,58 @@ public class JavaCodeAnalysisService {
                 && !type.equals("Float")
                 && !type.equals("Boolean")
                 && !type.equals("Character");
+    }
+ // Extract application class names from dependency types
+    private List<String> extractCandidateClassNames(String type) {
+
+        List<String> result = new ArrayList<>();
+
+        if (type == null || type.isBlank()) {
+            return result;
+        }
+
+        String cleaned = type
+                .replace("[]", "")
+                .replace("...", "")
+                .replace("? extends ", "")
+                .replace("? super ", "")
+                .replace("?", "");
+
+        // Extract generic types, e.g. List<OrderService>
+        int start = cleaned.indexOf('<');
+        int end = cleaned.lastIndexOf('>');
+
+        if (start >= 0 && end > start) {
+            cleaned = cleaned.substring(start + 1, end);
+        }
+
+        String[] parts = cleaned.split("[,<>\\s&]+");
+
+        for (String part : parts) {
+
+            if (part.isBlank()
+                    || part.equals("extends")
+                    || part.equals("super")) {
+                continue;
+            }
+
+            // Convert fully qualified names to simple class names
+            String simpleName = part.substring(
+                    part.lastIndexOf('.') + 1
+            );
+
+            if (!simpleName.isBlank()
+                    && !result.contains(simpleName)) {
+                result.add(simpleName);
+            }
+        }
+
+        return result;
+    }
+
+    // Stores a source node ID and its dependency type
+    private record DependencyLink(
+            String sourceId,
+            String targetType) {
     }
 }
